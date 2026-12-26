@@ -24,15 +24,15 @@ enum Stage {
         return zUp
     }
 
-    static func light(_ scene: SCNScene) -> SCNNode {
+    static func light(_ scene: SCNScene, across: Double = unitsAcross, middle: Double = 0.95) -> SCNNode {
         let camera = SCNNode()
         let c = SCNCamera()
         c.usesOrthographicProjection = true
-        c.orthographicScale = unitsAcross / 2
+        c.orthographicScale = across / 2
         c.zFar = 40
         camera.camera = c
-        camera.position = SCNVector3(0, 5.9, 9)
-        camera.look(at: SCNVector3(0, 0.95, 0))
+        camera.position = SCNVector3(0, middle + 4.95, 9)
+        camera.look(at: SCNVector3(0, middle, 0))
         scene.rootNode.addChildNode(camera)
 
         func light(_ type: SCNLight.LightType, _ intensity: CGFloat, _ hex: Int, from: SCNVector3? = nil) {

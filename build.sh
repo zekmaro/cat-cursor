@@ -5,7 +5,8 @@ cd "${0:A:h}"
 if [[ "$1" == "--model" ]]; then
   /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P blender/make_cat.py | grep EXPORTED &
   /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P blender/make_bed.py | grep EXPORTED &
-  wait %1; wait %2
+  /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P blender/make_bird.py | grep EXPORTED &
+  wait
 fi
 swift build -c release
 # Assemble and sign outside the project: folders synced by Finder/iCloud pick up metadata codesign rejects.

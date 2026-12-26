@@ -113,6 +113,29 @@ for _ in 0..<(40 * 60) { b.update(dt: dt, world([440, 340], [], bed: bedSpot, on
 b.update(dt: dt, world([440, 340], [], on: b))
 expect(b.mood == .fall, "is dropped when the bed is taken away")
 
+// The bird
+var landings = 0, pounces = 0, caught = 0, birdSane = true
+for run in 0..<6 {
+    b = Brain(position: [502, 302]); b.chases = run % 2 == 0
+    var bird = Bird(), wasBird = bird.mood, wasMood = b.mood, wasHunting = false
+    for _ in 0..<(600 * 60) {
+        if bird.mood == .away { bird.call() }
+        let ledges = visibleLedges([win, low])
+        bird.update(dt: dt, ledges: ledges, ground: ground, min: [0, 0], max: [1280, 800], cat: b)
+        var w = world([440, 340], [win, low], bed: bedSpot, on: b)
+        if bird.mood != .away { w.bird = bird.position; w.birdLedge = bird.ledge }
+        b.update(dt: dt, w)
+        if bird.mood == .perch && wasBird == .fly { landings += 1 }
+        if b.mood == .jump && wasMood != .jump && wasHunting && b.hunting { pounces += 1 }
+        if bird.mood == .perch && simd_distance(b.position, bird.position) < 30 { caught += 1 }
+        birdSane = birdSane && bird.position.x.isFinite && bird.position.x > -200 && bird.position.x < 1500
+        (wasBird, wasMood, wasHunting) = (bird.mood, b.mood, b.hunting)
+    }
+}
+expect(landings > 20 && birdSane, "the bird visits (\(landings) landings in an hour)")
+expect(pounces > 10, "the cat pounces (\(pounces) times)")
+expect(caught == 0, "and never catches it")
+
 // Long soak: stays on screen, stays finite, visits everything
 var seen = Set<String>(), sane = true
 for run in 0..<20 {

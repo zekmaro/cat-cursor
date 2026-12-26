@@ -12,9 +12,13 @@ final class App: NSObject, NSApplicationDelegate {
     private var window: NSPanel!
     private var bedWindow: NSPanel!
     private var bedShown = false
+    private var bird = Bird()
+    private var birdRig: BirdRig!
+    private var birdWindow: NSPanel!
     private var status: NSStatusItem!
     private var link: CADisplayLink?
     private var lastTick = 0.0
+    private var frameRate: Float = 0
     private var clickMonitor: Any?
     private let laptop = Laptop()
     private var senses = Senses()
@@ -26,18 +30,19 @@ final class App: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let bed: (scene: SCNScene, camera: SCNNode)
-        do { rig = try CatRig(); bed = try Stage.bed() } catch {
+        do { rig = try CatRig(); birdRig = try BirdRig(); bed = try Stage.bed() } catch {
             let alert = NSAlert()
             alert.messageText = "The models could not be loaded"
             alert.informativeText = error.localizedDescription
             alert.runModal()
             return NSApp.terminate(nil)
         }
-        defaults.register(defaults: ["size": 1, "coat": 0, "chase": true, "windows": true, "react": true, "bed": 0, "bedSpot": 2])
+        defaults.register(defaults: ["size": 1, "coat": 0, "chase": true, "windows": true, "react": true, "bed": 0, "bedSpot": 2, "bird": true])
         // The bed first, so the cat is in front of it.
         bedWindow = overlay(bed.scene, bed.camera)
         bedWindow.alphaValue = 0
         window = overlay(rig.scene, rig.camera)
+        birdWindow = overlay(birdRig.scene, birdRig.camera)
         let m = NSEvent.mouseLocation
         brain.position = SIMD2(m.x + 200, m.y - 60)
         makeMenu()
@@ -104,11 +109,16 @@ final class App: NSObject, NSApplicationDelegate {
             let x = [home.minX + edge, home.midX, home.maxX - edge][min(max(defaults.integer(forKey: "bedSpot"), 0), 2)]
             if floor.minX...floor.maxX ~= x { world.bed = SIMD2(x, floor.minY) }
         }
+        if defaults.bool(forKey: "bird") {
+            bird.update(dt: dt, ledges: ledges, ground: world.ground, min: world.min, max: world.max, cat: brain)
+            if bird.mood != .away { world.bird = bird.position; world.birdLedge = bird.ledge }
+        }
         brain.update(dt: dt, world)
         placeBed(world.bed, out: bedRule == 1 || brain.bedtime || brain.ledge?.id == Ledge.bed)
         rig.update(brain, dt: dt)
         placeWindow()
-        if was != brain.mood { setFrameRate() }
+        placeBird(dt)
+        if was != brain.mood || bird.mood != .away { setFrameRate() }
         stats?.count(brain, at: link.timestamp)
     }
 
@@ -118,9 +128,12 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// Only a running cat needs every frame; drawing less keeps the CPU use low.
     private func setFrameRate() {
-        let fps: Float = switch brain.mood { case .chase, .jump, .fall: 60; case .sit, .stroll: 30; case .nap: 15 }
+        var fps: Float = switch brain.mood { case .chase, .jump, .fall: 60; case .sit, .stroll: 30; case .nap: 15 }
+        if bird.mood == .fly { fps = 60 } else if bird.mood == .perch { fps = max(fps, 30) }
+        guard fps != frameRate else { return }
+        frameRate = fps
         link?.preferredFrameRateRange = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
-        (window.contentView as? SCNView)?.preferredFramesPerSecond = Int(fps)
+        for w in [window!, birdWindow!] { (w.contentView as? SCNView)?.preferredFramesPerSecond = Int(fps) }
     }
 
     private func placeBed(_ at: SIMD2<Double>?, out: Bool) {
@@ -133,6 +146,17 @@ final class App: NSObject, NSApplicationDelegate {
         guard show != bedShown else { return }
         bedShown = show
         NSAnimationContext.runAnimationGroup { $0.duration = show ? 0.25 : 0.6; bedWindow.animator().alphaValue = show ? 1 : 0 }
+    }
+
+    private func placeBird(_ dt: Double) {
+        let here = bird.mood != .away
+        if here {
+            birdRig.update(bird, dt: dt)
+            let side = BirdRig.side * brain.size
+            birdWindow.setFrame(NSRect(x: bird.position.x - side / 2, y: bird.position.y + 5 * brain.size - side * BirdRig.feet,
+                                       width: side, height: side), display: false)
+        }
+        if here != birdWindow.isVisible { here ? birdWindow.orderFrontRegardless() : birdWindow.orderOut(nil) }
     }
 
     private func placeWindow() {
@@ -153,6 +177,9 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(item("Climb on Windows", #selector(toggleWindows)))
         menu.addItem(item("React to the Laptop", #selector(toggleReact)))
         menu.addItem(submenu("Preview a Reaction", ["Busy CPU", "Low Battery", "Music"], #selector(pickPreview)))
+        menu.addItem(.separator())
+        menu.addItem(item("Bird Visits", #selector(toggleBird)))
+        menu.addItem(item("Call the Bird", #selector(callBird)))
         menu.addItem(.separator())
         menu.addItem(submenu("Bed", Self.bedRules, #selector(pickBed)))
         menu.addItem(submenu("Bed Spot", Self.bedSpots, #selector(pickBedSpot)))
@@ -186,6 +213,8 @@ final class App: NSObject, NSApplicationDelegate {
         let size = min(max(defaults.integer(forKey: "size"), 0), Self.sizes.count - 1)
         rig.wear(Coat.all[coat])
         brain.size = Self.sizes[size].scale
+        bird.size = brain.size
+        status.menu?.item(withTitle: "Bird Visits")?.state = defaults.bool(forKey: "bird") ? .on : .off
         brain.chases = defaults.bool(forKey: "chase")
         brain.climbs = defaults.bool(forKey: "windows")
         status.menu?.item(withTitle: "Chase the Pointer")?.state = brain.chases ? .on : .off
@@ -212,6 +241,15 @@ final class App: NSObject, NSApplicationDelegate {
     @objc private func pickSize(_ i: NSMenuItem) { defaults.set(i.tag, forKey: "size"); applySettings() }
     @objc private func toggleChase() { defaults.set(!brain.chases, forKey: "chase"); applySettings() }
     @objc private func toggleWindows() { defaults.set(!brain.climbs, forKey: "windows"); applySettings() }
+    @objc private func toggleBird() {
+        defaults.set(!defaults.bool(forKey: "bird"), forKey: "bird")
+        bird.shoo()
+        applySettings()
+    }
+    @objc private func callBird() {
+        if !defaults.bool(forKey: "bird") { toggleBird() }
+        bird.call()
+    }
     @objc private func toggleReact() { defaults.set(!defaults.bool(forKey: "react"), forKey: "react"); applySettings() }
     @objc private func pickPreview(_ i: NSMenuItem) {
         preview = (Senses(hot: i.tag == 0, tired: i.tag == 1, music: i.tag == 2), Date() + 12)
@@ -223,6 +261,7 @@ final class App: NSObject, NSApplicationDelegate {
         link!.isPaused = pause
         lastTick = 0
         i.title = pause ? "Resume" : "Pause"
+        if pause { birdWindow.orderOut(nil) }
         for w in [bedWindow!, window!] { pause ? w.orderOut(nil) : w.orderFrontRegardless() }
     }
 }
@@ -241,7 +280,7 @@ struct Stats {
             let took = now - since
             let on = brain.ledge.map { $0.id == Ledge.ground ? "ground" : $0.id == Ledge.bed ? "bed" : "window" } ?? "-"
             let s = brain.senses
-            fputs("\(s.hot ? "hot " : "")\(s.tired ? "tired " : "")\(s.music ? "music " : "")\(brain.mood) on \(on)  \(Int(Double(frames) / took)) fps  \(Int((used - cpu) / took * 100))% cpu\n", stderr)
+            fputs("\(brain.hunting ? "hunting " : "")\(s.hot ? "hot " : "")\(s.tired ? "tired " : "")\(s.music ? "music " : "")\(brain.mood) on \(on)  \(Int(Double(frames) / took)) fps  \(Int((used - cpu) / took * 100))% cpu\n", stderr)
         }
         (frames, since, cpu) = (0, now, used)
     }

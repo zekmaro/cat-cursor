@@ -45,6 +45,9 @@ struct Brain {
         var perch: WindowFrame?
         /// Where the bed stands on the ground, if there is one.
         var bed: SIMD2<Double>?
+        /// The bird, wherever it is, and what it has landed on.
+        var bird: SIMD2<Double>?
+        var birdLedge: Ledge?
     }
 
     // Settings
@@ -71,6 +74,9 @@ struct Brain {
     static let bedLift = 27.0
     /// Going to bed, or in it.
     private(set) var bedtime = false
+    /// After the bird. While `wiggle` runs from 0 to 1 the cat is about to pounce.
+    private(set) var hunting = false
+    private(set) var wiggle = 0.0
     private(set) var bedAt: SIMD2<Double>?
     /// The front rim of the bed is between the viewer and the cat.
     var isInsideBed: Bool { ledge?.id == Ledge.bed || (leap?.onto?.id == Ledge.bed && velocity.y < 0) }
@@ -134,7 +140,8 @@ struct Brain {
             : ledge!.id == Ledge.bed ? Self.bedLift + 4 : mood == .nap ? 21 : 10
         lift += (height - lift) * (1 - exp(-dt * 12))
         stride += min(speed / size * 0.075, 21) * dt
-        toMouse = w.mouse - (position + SIMD2(0, 45 * size))
+        let watching = ledge != nil || hunting ? w.bird : nil
+        toMouse = (watching ?? w.mouse) - (position + SIMD2(0, 45 * size))
         face(dt)
     }
 
@@ -151,6 +158,42 @@ struct Brain {
         }
         let turn = atan2(sin(target - yaw), cos(target - yaw))
         yaw += turn * (1 - exp(-dt * 10))
+    }
+
+    // MARK: Hunting
+
+    /// Creeps up on the bird and pounces. True if it has just jumped.
+    private mutating func hunt(_ dt: Double, _ w: World) -> Bool {
+        guard climbs, !bedtime, !senses.tired, !senses.music, mood != .nap, ledge?.id != Ledge.bed, startle < 0.2, squash == 0,
+              let bird = w.bird, let on = w.birdLedge else {
+            if hunting { hunting = false; wiggle = 0; if mood == .stroll { mood = .sit; velocity = .zero }; nextIdea = 3 }
+            return false
+        }
+        hunting = true
+        idle = 0
+        nextIdea = 3
+        let edge = 32 * size, dx = bird.x - position.x, toward = dx > 0 ? 1.0 : -1.0
+        let near = 125 * size
+        guard let here = ledge, here.id == on.id, on.holds(position.x) else {
+            // Get onto the same ledge first, at a polite distance.
+            let x = bird.x - toward * 240 * size
+            let other = bird.x + toward * 240 * size
+            let fits = { (x: Double) in x > on.minX + edge && x < on.maxX - edge }
+            jump(to: SIMD2(fits(x) ? x : fits(other) ? other : max(on.minX + edge, min(on.maxX - edge, x)), on.y), onto: on)
+            return true
+        }
+        if abs(dx) > near + 12 * size {
+            wiggle = 0
+            strollTo = bird.x - toward * near
+            mood = .stroll
+            return false
+        }
+        if mood == .stroll { mood = .sit; velocity = .zero }
+        wiggle += dt / 0.9
+        guard wiggle >= 1 else { return false }
+        wiggle = 0
+        jump(to: SIMD2(max(on.minX + edge, min(on.maxX - edge, bird.x)), on.y), onto: on)
+        return true
     }
 
     // MARK: Going to bed
@@ -199,6 +242,7 @@ struct Brain {
     private mutating func onDesktop(_ dt: Double, _ w: World) {
         let toGoal = chases ? seat(w) - position : .zero
         let distance = simd_length(toGoal)
+        if mood == .sit, distance < 40 * size, idle > 2 || hunting, hunt(dt, w) { return }
 
         switch mood {
         case .nap: if distance > 60 * size { wake() }
@@ -270,11 +314,12 @@ struct Brain {
         if grounded { ledge = nil; mood = .sit; velocity = .zero; return }
 
         velocity.y = 0
+        if hunt(dt, w) { return }
         switch mood {
         case .nap: velocity.x = 0
         case .stroll:
             let dx = strollTo - position.x
-            let wanted = abs(dx) < 3 ? 0 : (dx > 0 ? 1.0 : -1.0) * min(max(abs(dx) * 2, 25), bedtime ? 150 : 75) * size
+            let wanted = abs(dx) < 3 ? 0 : (dx > 0 ? 1.0 : -1.0) * min(max(abs(dx) * 2, 25), bedtime ? 150 : hunting ? 55 : 75) * size
             velocity.x += (wanted - velocity.x) * (1 - exp(-dt * 8))
             position.x += velocity.x * dt
             if wanted == 0 { velocity = .zero; mood = .sit; nextIdea = bedtime ? 0.2 : .random(in: 2.5...6) }

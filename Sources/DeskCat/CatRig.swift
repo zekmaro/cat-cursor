@@ -130,6 +130,12 @@ final class CatRig {
             t.headRoll = 0.10 * sin(time * 0.6)
             t.tailLift = -0.75; t.tailCurl = 0.05
         }
+        if brain.hunting && !brain.inAir {
+            // Belly low, eyes on the prize.
+            t.drop = 0.17; t.pitch = 0.06
+            t.frontLeg = -0.55; t.frontStretch = 0.8; t.backLeg = -0.35; t.splay = 0.12
+            t.headPitch = -0.05; t.headRoll = 0; t.tailLift = -0.35
+        }
         t.groove = brain.senses.music && awake ? 1 : 0
         t.sweat = panting ? 1 : 0
         t.tired = brain.senses.tired ? 1 : 0
@@ -150,7 +156,7 @@ final class CatRig {
         let beat = time * .pi * 118 / 60
         let bop = dance * 0.10 * abs(sin(beat)), sway = dance * sin(beat)
         move("body", up: bop + bounce + hop - p.drop - 0.12 * sin(.pi * brain.squash))
-        turn("body", x: p.pitch, y: gait * 0.05 * sin(brain.stride) + 0.10 * sway)
+        turn("body", x: p.pitch, y: gait * 0.05 * sin(brain.stride) + 0.10 * sway, z: brain.wiggle > 0.25 ? 0.13 * sin(time * 24) : 0)
         let puff = 1 + 0.014 * breath, flat = 0.26 * sin(.pi * brain.squash)
         parts["body"]!.simdScale = [Float(puff + flat * 0.6), 1, Float(puff - flat)]
 
@@ -158,7 +164,7 @@ final class CatRig {
             // Trot: diagonal legs move together.
             let phase = brain.stride + ((front == (left > 0)) ? 0 : .pi)
             var swing = gait * 0.85 * sin(phase) + (front ? p.frontLeg : p.backLeg)
-            var stretch = front ? p.frontStretch : 1.0
+            var stretch = front ? p.frontStretch : brain.hunting && !brain.inAir ? 0.85 : 1.0
             if front {                           // paws take turns on the beat
                 let lift = dance * max(0, left * sin(beat))
                 swing -= 0.95 * lift
