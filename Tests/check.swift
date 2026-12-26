@@ -89,6 +89,30 @@ func moodAfter(_ seconds: Double, _ s: Senses) -> Brain.Mood {
 expect(moodAfter(6, Senses()) == .sit && moodAfter(6, Senses(tired: true)) == .nap, "naps sooner on low battery")
 expect(moodAfter(60, Senses(music: true)) == .sit, "stays up while music plays")
 
+// Bed
+func world(_ mouse: SIMD2<Double>, _ windows: [WindowFrame], bed: SIMD2<Double>?, on b: Brain) -> Brain.World {
+    var w = world(mouse, windows, on: b); w.bed = bed; return w
+}
+let bedSpot = SIMD2<Double>(1190, 70)
+for (chases, climbs) in [(true, true), (true, false), (false, true), (false, false)] {
+    b = Brain(position: [502, 302])
+    (b.chases, b.climbs) = (chases, climbs)
+    var asleepAt: Double?, elsewhere = false
+    for i in 0..<(120 * 60) where asleepAt == nil {
+        b.update(dt: dt, world([440, 340], [win], bed: bedSpot, on: b))
+        if b.mood == .nap { asleepAt = Double(i) / 60; elsewhere = b.ledge?.id != Ledge.bed }
+    }
+    expect(asleepAt != nil && !elsewhere, "sleeps in the bed (chase \(chases), climb \(climbs)) after \(Int(asleepAt ?? -1)) s")
+    if chases {
+        for i in 0..<400 { b.update(dt: dt, world([600 + 300 * sin(Double(i) / 8), 400], [win], bed: bedSpot, on: b)) }
+        expect(b.ledge == nil, "gets out of bed for the pointer")
+    }
+}
+b = Brain(position: [502, 302]); b.chases = false; b.climbs = false
+for _ in 0..<(40 * 60) { b.update(dt: dt, world([440, 340], [], bed: bedSpot, on: b)) }
+b.update(dt: dt, world([440, 340], [], on: b))
+expect(b.mood == .fall, "is dropped when the bed is taken away")
+
 // Long soak: stays on screen, stays finite, visits everything
 var seen = Set<String>(), sane = true
 for run in 0..<20 {
@@ -102,7 +126,7 @@ for run in 0..<20 {
         if i % 4000 > 3900 { a.minX += 12; a.maxX += 12 }
         if i % 4000 == 0 { a = win }
         if i % 5000 == 0 { b.click() }
-        b.update(dt: dt, world(mouse, i % 7000 > 6500 ? [low] : [a, low], on: b))
+        b.update(dt: dt, world(mouse, i % 7000 > 6500 ? [low] : [a, low], bed: run % 4 == 0 ? nil : bedSpot, on: b))
         seen.insert("\(b.mood)")
         sane = sane && b.position.x.isFinite && b.yaw.isFinite && b.position.x > -50 && b.position.x < 1330 && b.position.y > -20 && b.position.y < 850
     }

@@ -5,12 +5,15 @@ import SceneKit
 /// `DeskCat --filmstrip out.png` acts out every behaviour with a pretend mouse and saves the
 /// frames as one picture, to check a new model without running the app.
 func renderFilmstrip(to path: String) throws {
-    let rig = try CatRig(modelURL: modelURL())
+    let rig = try CatRig()
     var brain = Brain(position: SIMD2(700, 400))
     let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
     renderer.scene = rig.scene
     renderer.pointOfView = rig.camera
-    rig.scene.background.contents = NSColor(white: 0.93, alpha: 1)
+    let bed = try Stage.bed()
+    let bedRenderer = SCNRenderer(device: renderer.device, options: nil)
+    bedRenderer.scene = bed.scene
+    bedRenderer.pointOfView = bed.camera
 
     let ground = Ledge(id: Ledge.ground, y: 0, minX: 0, maxX: 1280)
     let shots: [(String, Double)] = [
@@ -26,14 +29,26 @@ func renderFilmstrip(to path: String) throws {
         ("music", Senses(music: true), 1.5), ("music", Senses(music: true), 0.25), ("music", Senses(music: true), 0.25),
     ]
     let cell = 300.0, columns = 5
-    let rows = (shots.count + act2.count + act3.count + columns - 1) / columns
+    let rows = (shots.count + act2.count + act3.count + 5 + columns - 1) / columns
     let sheet = NSImage(size: NSSize(width: cell * Double(columns), height: cell * Double(rows)))
     var t = 0.0, clicked = false, woke = false
     sheet.lockFocus()
+    NSColor(white: 0.93, alpha: 1).setFill()
+    NSRect(origin: .zero, size: sheet.size).fill()
     func shoot(_ n: Int, _ label: String) {
         SCNTransaction.flush()
         let image = renderer.snapshot(atTime: t, with: CGSize(width: cell, height: cell), antialiasingMode: .multisampling4X)
         let at = NSPoint(x: Double(n % columns) * cell, y: Double(rows - 1 - n / columns) * cell)
+        if brain.bedtime || brain.ledge?.id == Ledge.bed, let b = brain.bedAt {
+            // Composite the way the two windows overlap on screen.
+            let scale = cell / Stage.side
+            let off = NSPoint(x: (b.x - brain.position.x) * scale, y: (b.y - brain.position.y + Brain.bedLift - brain.lift) * scale)
+            NSGraphicsContext.saveGraphicsState()
+            NSRect(origin: at, size: NSSize(width: cell, height: cell)).clip()
+            bedRenderer.snapshot(atTime: 0, with: CGSize(width: cell, height: cell), antialiasingMode: .multisampling4X)
+                .draw(in: NSRect(x: at.x + off.x, y: at.y + off.y, width: cell, height: cell))
+            NSGraphicsContext.restoreGraphicsState()
+        }
         image.draw(in: NSRect(origin: at, size: NSSize(width: cell, height: cell)))
         ("\(label) · \(brain.mood)" as NSString).draw(at: NSPoint(x: at.x + 8, y: at.y + 8), withAttributes: [.font: NSFont.systemFont(ofSize: 14)])
     }
@@ -77,6 +92,23 @@ func renderFilmstrip(to path: String) throws {
             rig.update(brain, dt: 1 / 60)
         }
         shoot(shots.count + act2.count + n, label)
+    }
+    // Bedtime, from both sides and just after waking.
+    for (n, (from, extra, coat)) in [(500.0, -0.6, 0), (500, 0.3, 0), (500, 5, 0), (780, 5, 1), (780, 6, 3)].enumerated() {
+        brain = Brain(position: [from, 0])
+        brain.climbs = false
+        brain.chases = false
+        rig.wear(Coat.all[coat])
+        var inBed = 0.0, before = 0.0
+        while inBed < max(extra, 0.01), before < 30 {
+            t += 1 / 60; before += 1 / 60
+            if n == 4, inBed > 5.4, brain.mood == .nap { brain.click() }
+            brain.update(dt: 1 / 60, .init(mouse: [640, 500], min: [0, 0], max: [1280, 900], ground: ground, bed: [640, 0]))
+            rig.update(brain, dt: 1 / 60)
+            if brain.ledge?.id == Ledge.bed { inBed += 1 / 60 }
+            if extra < 0, brain.isInsideBed, brain.position.y < 45 { break }
+        }
+        shoot(shots.count + act2.count + act3.count + n, "bed")
     }
     sheet.unlockFocus()
     let png = NSBitmapImageRep(data: sheet.tiffRepresentation!)!.representation(using: .png, properties: [:])!

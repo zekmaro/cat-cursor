@@ -1,9 +1,11 @@
 #!/bin/zsh
-# Builds build/Desk Cat.app.  --model also rebuilds the cat from blender/make_cat.py
+# Builds build/Desk Cat.app.  --model also rebuilds the models from blender/make_*.py
 set -e
 cd "${0:A:h}"
 if [[ "$1" == "--model" ]]; then
-  /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P blender/make_cat.py | grep EXPORTED
+  /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P blender/make_cat.py | grep EXPORTED &
+  /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P blender/make_bed.py | grep EXPORTED &
+  wait %1; wait %2
 fi
 swift build -c release
 # Assemble and sign outside the project: folders synced by Finder/iCloud pick up metadata codesign rejects.
@@ -13,7 +15,7 @@ trap 'rm -rf "$TMP"' EXIT
 APP="$TMP/Desk Cat.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp -X .build/release/DeskCat "$APP/Contents/MacOS/DeskCat"
-cp -X Resources/cat.usdc "$APP/Contents/Resources/"
+cp -X Resources/*.usdc "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

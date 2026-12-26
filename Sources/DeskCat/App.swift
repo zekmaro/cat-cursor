@@ -3,18 +3,18 @@ import SceneKit
 
 final class App: NSObject, NSApplicationDelegate {
     private static let sizes: [(name: String, scale: Double)] = [("Small", 0.7), ("Medium", 1), ("Large", 1.5), ("Absolute unit", 2.4)]
-    private static let baseSide = 160.0
-    /// Height of the cat's feet in the window, as a fraction of its side.
-    private static let feet = 0.27
+    private static let bedRules = ["At Nap Time", "Always Out", "No Bed"]
+    private static let bedSpots = ["Left", "Middle", "Right"]
 
     private let defaults = UserDefaults.standard
     private var rig: CatRig!
     private var brain = Brain(position: .zero)
     private var window: NSPanel!
+    private var bedWindow: NSPanel!
+    private var bedShown = false
     private var status: NSStatusItem!
     private var link: CADisplayLink?
     private var lastTick = 0.0
-    private var lift = 0.0
     private var clickMonitor: Any?
     private let laptop = Laptop()
     private var senses = Senses()
@@ -25,15 +25,21 @@ final class App: NSObject, NSApplicationDelegate {
     private var stats = CommandLine.arguments.contains("--stats") ? Stats() : nil
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        do { rig = try CatRig(modelURL: modelURL()) } catch {
+        let bed: (scene: SCNScene, camera: SCNNode)
+        do { rig = try CatRig(); bed = try Stage.bed() } catch {
             let alert = NSAlert()
-            alert.messageText = "The cat model could not be loaded"
+            alert.messageText = "The models could not be loaded"
             alert.informativeText = error.localizedDescription
             alert.runModal()
             return NSApp.terminate(nil)
         }
-        defaults.register(defaults: ["size": 1, "coat": 0, "chase": true, "windows": true, "react": true])
-        makeWindow()
+        defaults.register(defaults: ["size": 1, "coat": 0, "chase": true, "windows": true, "react": true, "bed": 0, "bedSpot": 2])
+        // The bed first, so the cat is in front of it.
+        bedWindow = overlay(bed.scene, bed.camera)
+        bedWindow.alphaValue = 0
+        window = overlay(rig.scene, rig.camera)
+        let m = NSEvent.mouseLocation
+        brain.position = SIMD2(m.x + 200, m.y - 60)
         makeMenu()
         applySettings()
 
@@ -54,8 +60,9 @@ final class App: NSObject, NSApplicationDelegate {
         pluggedIn = plugged
     }
 
-    private func makeWindow() {
-        window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    /// A see-through window that never takes clicks.
+    private func overlay(_ scene: SCNScene, _ camera: SCNNode) -> NSPanel {
+        let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
@@ -65,14 +72,12 @@ final class App: NSObject, NSApplicationDelegate {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let view = SCNView(frame: .zero)
-        view.scene = rig.scene
-        view.pointOfView = rig.camera
+        view.scene = scene
+        view.pointOfView = camera
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
         window.contentView = view
-
-        let m = NSEvent.mouseLocation
-        brain.position = SIMD2(m.x + 200, m.y - 60)
+        return window
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -90,13 +95,18 @@ final class App: NSObject, NSApplicationDelegate {
         brain.senses = preview?.senses ?? (defaults.bool(forKey: "react") ? senses : Senses())
         var world = Brain.World(mouse: SIMD2(m.x, m.y), min: SIMD2(screen.minX, screen.minY), max: SIMD2(screen.maxX, screen.maxY),
                                 ground: Ledge(id: Ledge.ground, y: floor.minY, minX: floor.minX, maxX: floor.maxX), ledges: ledges)
-        if let l = brain.ledge, l.id != Ledge.ground { world.perch = Windows.one(l.id) }
+        if let l = brain.ledge, l.id > 0 { world.perch = Windows.one(l.id) }
+        let bedRule = defaults.integer(forKey: "bed")
+        if bedRule != 2 {
+            // Stays put on the screen with the Dock and menu bar.
+            let home = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame ?? floor
+            let edge = 85 * brain.size
+            let x = [home.minX + edge, home.midX, home.maxX - edge][min(max(defaults.integer(forKey: "bedSpot"), 0), 2)]
+            if floor.minX...floor.maxX ~= x { world.bed = SIMD2(x, floor.minY) }
+        }
         brain.update(dt: dt, world)
+        placeBed(world.bed, out: bedRule == 1 || brain.bedtime || brain.ledge?.id == Ledge.bed)
         rig.update(brain, dt: dt)
-        // The brain tracks the middle of the cat. On an edge, raise it so the front paws, which reach
-        // lower on screen, rest on the edge instead of hanging below it (or off the screen).
-        let paws = brain.ledge == nil ? (brain.inAir ? lift : 0) : (brain.mood == .nap ? 21 : 10)
-        lift += (paws - lift) * (1 - exp(-dt * 12))
         placeWindow()
         if was != brain.mood { setFrameRate() }
         stats?.count(brain, at: link.timestamp)
@@ -110,11 +120,24 @@ final class App: NSObject, NSApplicationDelegate {
     private func setFrameRate() {
         let fps: Float = switch brain.mood { case .chase, .jump, .fall: 60; case .sit, .stroll: 30; case .nap: 15 }
         link?.preferredFrameRateRange = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+        (window.contentView as? SCNView)?.preferredFramesPerSecond = Int(fps)
+    }
+
+    private func placeBed(_ at: SIMD2<Double>?, out: Bool) {
+        let show = out && at != nil
+        if let at {
+            let side = Stage.side * brain.size
+            let frame = NSRect(x: at.x - side / 2, y: at.y + Brain.bedLift * brain.size - side * Stage.feet, width: side, height: side)
+            if frame != bedWindow.frame { bedWindow.setFrame(frame, display: true) }
+        }
+        guard show != bedShown else { return }
+        bedShown = show
+        NSAnimationContext.runAnimationGroup { $0.duration = show ? 0.25 : 0.6; bedWindow.animator().alphaValue = show ? 1 : 0 }
     }
 
     private func placeWindow() {
-        let side = Self.baseSide * brain.size
-        let origin = NSPoint(x: brain.position.x - side / 2, y: brain.position.y + lift * brain.size - side * Self.feet)
+        let side = Stage.side * brain.size
+        let origin = NSPoint(x: brain.position.x - side / 2, y: brain.position.y + brain.lift * brain.size - side * Stage.feet)
         if origin != window.frame.origin { window.setFrameOrigin(origin) }
     }
 
@@ -131,6 +154,8 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(item("React to the Laptop", #selector(toggleReact)))
         menu.addItem(submenu("Preview a Reaction", ["Busy CPU", "Low Battery", "Music"], #selector(pickPreview)))
         menu.addItem(.separator())
+        menu.addItem(submenu("Bed", Self.bedRules, #selector(pickBed)))
+        menu.addItem(submenu("Bed Spot", Self.bedSpots, #selector(pickBedSpot)))
         menu.addItem(submenu("Coat", Coat.all.map(\.name), #selector(pickCoat)))
         menu.addItem(submenu("Size", Self.sizes.map(\.name), #selector(pickSize)))
         menu.addItem(.separator())
@@ -166,14 +191,23 @@ final class App: NSObject, NSApplicationDelegate {
         status.menu?.item(withTitle: "Chase the Pointer")?.state = brain.chases ? .on : .off
         status.menu?.item(withTitle: "Climb on Windows")?.state = brain.climbs ? .on : .off
         status.menu?.item(withTitle: "React to the Laptop")?.state = defaults.bool(forKey: "react") ? .on : .off
-        let side = Self.baseSide * brain.size
+        let side = Stage.side * brain.size
         window.setContentSize(NSSize(width: side, height: side))
         placeWindow()
+        bedWindow.orderFrontRegardless()
         window.orderFrontRegardless()
-        status.menu?.item(withTitle: "Coat")?.submenu?.items.forEach { $0.state = $0.tag == coat ? .on : .off }
-        status.menu?.item(withTitle: "Size")?.submenu?.items.forEach { $0.state = $0.tag == size ? .on : .off }
+        check("Bed", defaults.integer(forKey: "bed"))
+        check("Bed Spot", defaults.integer(forKey: "bedSpot"))
+        check("Coat", coat)
+        check("Size", size)
     }
 
+    private func check(_ menu: String, _ tag: Int) {
+        status.menu?.item(withTitle: menu)?.submenu?.items.forEach { $0.state = $0.tag == tag ? .on : .off }
+    }
+
+    @objc private func pickBed(_ i: NSMenuItem) { defaults.set(i.tag, forKey: "bed"); applySettings() }
+    @objc private func pickBedSpot(_ i: NSMenuItem) { defaults.set(i.tag, forKey: "bedSpot"); applySettings() }
     @objc private func pickCoat(_ i: NSMenuItem) { defaults.set(i.tag, forKey: "coat"); applySettings() }
     @objc private func pickSize(_ i: NSMenuItem) { defaults.set(i.tag, forKey: "size"); applySettings() }
     @objc private func toggleChase() { defaults.set(!brain.chases, forKey: "chase"); applySettings() }
@@ -189,7 +223,7 @@ final class App: NSObject, NSApplicationDelegate {
         link!.isPaused = pause
         lastTick = 0
         i.title = pause ? "Resume" : "Pause"
-        pause ? window.orderOut(nil) : window.orderFrontRegardless()
+        for w in [bedWindow!, window!] { pause ? w.orderOut(nil) : w.orderFrontRegardless() }
     }
 }
 
@@ -205,15 +239,10 @@ struct Stats {
         let used = Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
         if since > 0 {
             let took = now - since
-            let on = brain.ledge.map { $0.id == Ledge.ground ? "ground" : "window" } ?? "-"
+            let on = brain.ledge.map { $0.id == Ledge.ground ? "ground" : $0.id == Ledge.bed ? "bed" : "window" } ?? "-"
             let s = brain.senses
             fputs("\(s.hot ? "hot " : "")\(s.tired ? "tired " : "")\(s.music ? "music " : "")\(brain.mood) on \(on)  \(Int(Double(frames) / took)) fps  \(Int((used - cpu) / took * 100))% cpu\n", stderr)
         }
         (frames, since, cpu) = (0, now, used)
     }
-}
-
-func modelURL() -> URL {
-    Bundle.main.url(forResource: "cat", withExtension: "usdc")
-        ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/cat.usdc")
 }

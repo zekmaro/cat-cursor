@@ -3,7 +3,7 @@ import simd
 
 /// Something with a flat top to stand on: the visible part of a window's top edge, or the ground.
 struct Ledge: Equatable {
-    static let ground = 0
+    static let ground = 0, bed = -1
     var id: Int
     var y, minX, maxX: Double
     func holds(_ x: Double) -> Bool { x >= minX - 6 && x <= maxX + 6 }
@@ -43,6 +43,8 @@ struct Brain {
         var ledges: [Ledge] = []
         /// Up-to-the-frame position of the window the cat is on; nil once it is gone.
         var perch: WindowFrame?
+        /// Where the bed stands on the ground, if there is one.
+        var bed: SIMD2<Double>?
     }
 
     // Settings
@@ -63,6 +65,15 @@ struct Brain {
     /// What the cat stands on; nil when it is on the open desktop beside the pointer, or in the air.
     private(set) var ledge: Ledge?
 
+    /// How far to draw the cat above `position`, at size 1. On an edge the front paws reach lower on
+    /// screen than the middle of the cat, so it is raised until they rest on the edge.
+    private(set) var lift = 0.0
+    static let bedLift = 27.0
+    /// Going to bed, or in it.
+    private(set) var bedtime = false
+    private(set) var bedAt: SIMD2<Double>?
+    /// The front rim of the bed is between the viewer and the cat.
+    var isInsideBed: Bool { ledge?.id == Ledge.bed || (leap?.onto?.id == Ledge.bed && velocity.y < 0) }
     private var perchFrame: WindowFrame?
     private var shake = 0.0               // how hard the window under the cat is being moved
     private var side = 1.0                // which side of the pointer to sit on
@@ -82,6 +93,7 @@ struct Brain {
     mutating func click() {
         idle = 0
         if mood == .nap { wake() }
+        bedtime = false
         if !inAir { swat = 1 }
     }
 
@@ -94,6 +106,7 @@ struct Brain {
         mood = .sit
         startle = 1
         idle = 0
+        bedtime = false
         nextIdea = 2.5
     }
 
@@ -107,6 +120,8 @@ struct Brain {
         swat = max(0, swat - dt / 0.38)
         startle = max(0, startle - dt / 0.45)
         squash = max(0, squash - dt / 0.28)
+        bedAt = w.bed
+        if senses.music || w.bed == nil { bedtime = false }
 
         if senses.music && mood == .nap { wake() }       // nobody sleeps through a banger
         switch mood {
@@ -115,6 +130,9 @@ struct Brain {
         default: if ledge != nil { onLedge(dt, w) } else { onDesktop(dt, w) }
         }
 
+        let height = ledge == nil ? (leap?.onto?.id == Ledge.bed ? Self.bedLift + 4 : inAir ? lift : 0)
+            : ledge!.id == Ledge.bed ? Self.bedLift + 4 : mood == .nap ? 21 : 10
+        lift += (height - lift) * (1 - exp(-dt * 12))
         stride += min(speed / size * 0.075, 21) * dt
         toMouse = w.mouse - (position + SIMD2(0, 45 * size))
         face(dt)
@@ -133,6 +151,36 @@ struct Brain {
         }
         let turn = atan2(sin(target - yaw), cos(target - yaw))
         yaw += turn * (1 - exp(-dt * 10))
+    }
+
+    // MARK: Going to bed
+
+    /// Sleeps in the bed if there is one, getting there in as many steps as it takes.
+    private mutating func turnIn(_ w: World) {
+        guard let bed = w.bed, ledge?.id != Ledge.bed else { mood = .nap; return }
+        bedtime = true
+        let dx = bed.x - position.x
+        if abs(dx) < 190 * size {
+            jump(to: bed, onto: bedLedge(bed))
+        } else if ledge?.id == Ledge.ground {
+            strollTo = bed.x - (dx > 0 ? 1 : -1) * 130 * size
+            mood = .stroll
+        } else {
+            jump(to: SIMD2(position.x + max(-260, min(260, dx - (dx > 0 ? 1 : -1) * 130 * size)), w.ground.y), onto: w.ground)
+        }
+    }
+
+    private func bedLedge(_ at: SIMD2<Double>) -> Ledge {
+        Ledge(id: Ledge.bed, y: at.y, minX: at.x - 30 * size, maxX: at.x + 30 * size)
+    }
+
+    /// Keeps the cat from standing on the same spot as the bed.
+    private func besideBed(_ x: Double, _ w: World) -> Double {
+        guard let bed = w.bed, abs(x - bed.x) < 115 * size else { return x }
+        let left = bed.x - 115 * size, right = bed.x + 115 * size
+        if right > w.ground.maxX - 32 * size { return left }
+        if left < w.ground.minX + 32 * size { return right }
+        return x < bed.x ? left : right
     }
 
     // MARK: On the open desktop, beside the pointer
@@ -157,9 +205,9 @@ struct Brain {
         case .chase: if distance < 5 { mood = .sit }
         default:
             if distance > 40 * size && startle < 0.3 { mood = .chase }
-            else if senses.tired && idle > 4 && !senses.music { mood = .nap }
+            else if senses.tired && idle > 4 && !senses.music { return turnIn(w) }
             else if climbs && idle > (chases ? 5 : 1.5) && leapSomewhere(w) { return }
-            else if idle > 10 && !senses.music { mood = .nap }
+            else if idle > 10 && !senses.music { return turnIn(w) }
         }
 
         var wanted = SIMD2<Double>.zero
@@ -179,6 +227,10 @@ struct Brain {
 
         if here.id == Ledge.ground {
             here = w.ground
+        } else if here.id == Ledge.bed {
+            guard let bed = w.bed else { return slip() }
+            here = bedLedge(bed)
+            position.x = bed.x
         } else {
             guard let now = w.perch, now.id == here.id else { return slip() }
             if let old = perchFrame, old != now {
@@ -207,33 +259,37 @@ struct Brain {
         position.y = here.y
 
         // Lots of pointer movement: go and see what is happening.
-        if chases && (attention > 900 || !climbs) && perchedFor > 3 {
+        let inBed = here.id == Ledge.bed
+        let grounded = !climbs && !bedtime && !inBed
+        if chases && perchedFor > 3 && (attention > 900 || grounded || (inBed && !climbs && mood == .sit)) {
+            bedtime = false
             let to = seat(w) - position
             let far = simd_length(to)
             return jump(to: position + to * min(1, 260 * size / max(far, 1)), onto: nil)
         }
-        if !climbs { ledge = nil; mood = .sit; velocity = .zero; return }
+        if grounded { ledge = nil; mood = .sit; velocity = .zero; return }
 
         velocity.y = 0
         switch mood {
         case .nap: velocity.x = 0
         case .stroll:
             let dx = strollTo - position.x
-            let wanted = abs(dx) < 3 ? 0 : (dx > 0 ? 1.0 : -1.0) * min(max(abs(dx) * 2, 25), 75) * size
+            let wanted = abs(dx) < 3 ? 0 : (dx > 0 ? 1.0 : -1.0) * min(max(abs(dx) * 2, 25), bedtime ? 150 : 75) * size
             velocity.x += (wanted - velocity.x) * (1 - exp(-dt * 8))
             position.x += velocity.x * dt
-            if wanted == 0 { velocity = .zero; mood = .sit; nextIdea = .random(in: 2.5...6) }
+            if wanted == 0 { velocity = .zero; mood = .sit; nextIdea = bedtime ? 0.2 : .random(in: 2.5...6) }
         default:
             velocity.x = 0
             nextIdea -= dt
-            if idle > (senses.tired ? 6 : 30) && !senses.music { mood = .nap } else if nextIdea <= 0 {
+            if bedtime ? nextIdea <= 0 : idle > (senses.tired || inBed && !climbs ? 6 : 30) && !senses.music { return turnIn(w) } else if nextIdea <= 0 {
                 nextIdea = senses.music ? .random(in: 8...16) : .random(in: 2.5...6)
                 let edge = 32 * size
-                if Double.random(in: 0...1) < 0.25, leapSomewhere(w) { return }
+                if inBed || Double.random(in: 0...1) < 0.25, climbs, leapSomewhere(w) { return }
                 if here.maxX - here.minX > edge * 3 {
                     strollTo = .random(in: (here.minX + edge)...(here.maxX - edge))
                     // Keep walks short enough to look like a wander.
                     strollTo = position.x + max(-320, min(320, strollTo - position.x))
+                    if here.id == Ledge.ground { strollTo = besideBed(strollTo, w) }
                     mood = .stroll
                 }
             }
@@ -245,7 +301,8 @@ struct Brain {
         let edge = 32 * size
         let options = (w.ledges + [w.ground]).filter { $0 != ledge && $0.id != ledge?.id && $0.maxX - $0.minX > edge * 2.5 }
         let landings = options.map { l -> (Ledge, SIMD2<Double>, Double) in
-            let near = max(l.minX + edge, min(l.maxX - edge, position.x + .random(in: -140...140)))
+            var near = max(l.minX + edge, min(l.maxX - edge, position.x + .random(in: -140...140)))
+            if l.id == Ledge.ground { near = besideBed(near, w) }
             let at = SIMD2(near, l.y)
             let weight = (l.id == Ledge.ground ? 0.15 : 1) / (150 + simd_distance(at, position))
             return (l, at, weight)
@@ -272,6 +329,7 @@ struct Brain {
         ledge = nil
         perchFrame = nil
         shake = 0
+        bedtime = false
         velocity = SIMD2(velocity.x * 0.5, 160)      // a little hop of surprise
         startle = 0
         mood = .fall
@@ -296,6 +354,7 @@ struct Brain {
         }
         // The window may have moved while the cat was in the air.
         let target = onto.id == Ledge.ground ? w.ground
+            : onto.id == Ledge.bed ? w.bed.map(bedLedge)
             : w.ledges.first { $0.id == onto.id && abs($0.y - position.y) < 12 && $0.holds(position.x) }
         if let target { land(target) } else { slip() }
     }
@@ -319,7 +378,7 @@ struct Brain {
         shake = 0
         squash = 1
         perchedFor = 0
-        nextIdea = .random(in: 1.5...4)
+        nextIdea = bedtime ? 0.7 : .random(in: 1.5...4)
         mood = .sit
     }
 }
