@@ -2,16 +2,34 @@ import AppKit
 import Metal
 import SceneKit
 
-/// `DeskCat --demo` acts out the README demo on a pretend desktop and writes raw RGBA video frames
-/// to standard output. `DeskCat --art <folder>` draws the README pictures. See docs/make.sh.
+/// `DeskCat --demo [readme|wide|tall]` acts out a demo on a pretend desktop and writes raw RGBA video
+/// frames to standard output, and the time of each caption and sound to standard error.
+/// `DeskCat --art <folder>` draws the README pictures. See docs/make.sh and docs/video.sh.
 /// Everything shown is the real behaviour, animation and models; only the desktop is drawn.
 enum Demo {
-    static let size = NSSize(width: 900, height: 560), pixels = 2, fps = 20
-    private static let catSize = 1.3
-    private static let ground = Ledge(id: Ledge.ground, y: 0, minX: 0, maxX: 900)
-    private static let bedAt = SIMD2(760.0, 0.0)
-    private static let left = WindowFrame(id: 1, minX: 70, minY: 120, maxX: 520, maxY: 385)
-    private static let right = WindowFrame(id: 2, minX: 560, minY: 190, maxX: 850, maxY: 330)
+    struct Layout {
+        var size: NSSize, fps: Int, cat: Double, ground: Double, bed: Double
+        var main: WindowFrame, other: WindowFrame
+        var perch: Double           // where on the main window scenes start
+        var isVideo = true
+        var isTall: Bool { size.height > size.width }
+
+        static let readme = Layout(size: NSSize(width: 900, height: 560), fps: 20, cat: 1.3, ground: 0, bed: 760,
+                                   main: .init(id: 1, minX: 70, minY: 120, maxX: 520, maxY: 385),
+                                   other: .init(id: 2, minX: 560, minY: 190, maxX: 850, maxY: 330), perch: 270, isVideo: false)
+        static let wide = Layout(size: NSSize(width: 960, height: 540), fps: 60, cat: 1.4, ground: 0, bed: 820,
+                                 main: .init(id: 1, minX: 70, minY: 88, maxX: 560, maxY: 306),
+                                 other: .init(id: 2, minX: 605, minY: 160, maxX: 905, maxY: 280), perch: 240)
+        static let tall = Layout(size: NSSize(width: 540, height: 960), fps: 60, cat: 1.55, ground: 150, bed: 415,
+                                 main: .init(id: 1, minX: 20, minY: 420, maxX: 520, maxY: 640),
+                                 other: .init(id: 2, minX: 250, minY: 230, maxX: 510, maxY: 370), perch: 130)
+    }
+
+    static var layout = Layout.readme
+    static let pixels = 2
+    private static var size: NSSize { layout.size }
+    private static var ground: Ledge { Ledge(id: Ledge.ground, y: layout.ground, minX: 0, maxX: size.width) }
+    private static var bedAt: SIMD2<Double> { SIMD2(layout.bed, layout.ground) }
 
     /// One instant. All value types, so a scene can be acted first and drawn afterwards.
     private struct Moment {
@@ -21,7 +39,10 @@ enum Demo {
         var sinceClick = 9.0
     }
 
-    private struct Clip { var caption: String, moments: [Moment] }
+    private struct Clip {
+        var caption: String, moments: [Moment]
+        var opening: String?        // shown first, for a moment
+    }
 
     // MARK: Acting
 
@@ -31,8 +52,8 @@ enum Demo {
         for i in 0..<Int(seconds * 60) {
             m.sinceClick += dt
             direct(Double(i) * dt, &m)
-            let ledges = visibleLedges(m.windows).filter { $0.y < 470 }
-            var w = Brain.World(mouse: m.mouse, min: [0, 0], max: [900, 535], ground: ground, ledges: ledges,
+            let ledges = visibleLedges(m.windows).filter { $0.y < size.height - 90 }
+            var w = Brain.World(mouse: m.mouse, min: [0, 0], max: [size.width, size.height - 25], ground: ground, ledges: ledges,
                                 perch: m.windows.first { $0.id == m.brain.ledge?.id }, bed: bedAt)
             m.bird.update(dt: dt, ledges: ledges, ground: ground, min: w.min, max: w.max, cat: m.brain)
             if m.bird.mood != .away { w.bird = m.bird.position; w.birdLedge = m.bird.ledge }
@@ -55,34 +76,37 @@ enum Demo {
 
     private static func fresh(at p: SIMD2<Double>, mouse: SIMD2<Double>) -> Moment {
         var brain = Brain(position: p), bird = Bird()
-        (brain.size, bird.size) = (catSize, catSize)
+        (brain.size, bird.size) = (layout.cat, layout.cat)
         bird.shoo()
-        return Moment(brain: brain, bird: bird, mouse: mouse, windows: [right, left])
+        return Moment(brain: brain, bird: bird, mouse: mouse, windows: [layout.other, layout.main])
     }
 
     private static func onLeftWindow() -> Moment {
         retry("climb") {
-            var m = fresh(at: [300, 160], mouse: [620, 450])
+            var m = fresh(at: [layout.perch, layout.main.maxY - 225], mouse: [size.width * 0.69, layout.main.maxY + 65])
             m.brain.chases = false
             return act(from: m, seconds: 6) { _, m in m.bird.shoo() }
-                .first { $0.brain.ledge?.id == 1 && $0.brain.mood == .sit && $0.brain.squash == 0 && abs($0.brain.position.x - 270) < 90 }.map { [$0] }
+                .first { $0.brain.ledge?.id == 1 && $0.brain.mood == .sit && $0.brain.squash == 0 && abs($0.brain.position.x - layout.perch) < (layout.isTall ? 40 : 90) }.map { [$0] }
         }[0]
     }
 
     private static func script() -> [Clip] {
         var clips: [Clip] = []
 
-        var m = fresh(at: [150, 90], mouse: [230, 150])
+        func path(_ t: Double) -> SIMD2<Double> {
+            let s = min(max(t - 0.4, 0), 3.2)
+            return [size.width * (0.5 + 0.3 * sin(s * 2.0 - 0.95)), size.height * (0.45 + 0.23 * sin(s * 2.7 - 0.9))]
+        }
+        var m = fresh(at: path(0) - [80, 60], mouse: path(0))
         m.brain.climbs = false
         clips.append(Clip(caption: "Chases your pointer. Swats when you click.", moments: act(from: m, seconds: 5.4) { t, m in
             m.bird.shoo()
-            let s = min(max(t - 0.4, 0), 3.2)
-            m.mouse = [450 + 270 * sin(s * 2.0 - 0.95), 250 + 130 * sin(s * 2.7 - 0.9)]
+            m.mouse = path(t)
             for at in [4.2, 4.75] where abs(t - at) < 1 / 120.0 { m.brain.click(); m.sinceClick = 0 }
-        }))
+        }, opening: layout.isVideo ? "My desktop has a cat now." : nil))
 
         clips.append(Clip(caption: "Gets bored and climbs your windows.", moments: retry("climb and stroll") {
-            var m = fresh(at: [700, 90], mouse: [600, 130])
+            var m = fresh(at: [size.width * 0.78, layout.ground + 90], mouse: [size.width * 0.66, layout.ground + 130])
             m.brain.chases = false
             let all = act(from: m, seconds: 9) { _, m in m.bird.shoo() }
             guard let i = all.firstIndex(where: { $0.brain.mood == .jump }), let take = cut(all, around: i, before: 0.5, after: 4.2),
@@ -93,20 +117,20 @@ enum Demo {
 
         clips.append(Clip(caption: "Rides along. Until you fling the window.", moments: retry("fall") {
             var m = onLeftWindow()
-            m.mouse = [420, 372]
+            m.mouse = [layout.main.maxX - 100, layout.main.maxY - 13]
             let all = act(from: m, seconds: 4.2) { t, m in
                 m.bird.shoo()
                 let v = t < 0.5 ? 0 : t < 1.9 ? 55.0 : t < 2.05 ? 0 : t < 2.33 ? 1250 : 0
                 m.windows[1].minX += v / 60; m.windows[1].maxX += v / 60; m.mouse.x += v / 60
             }
-            let fall = all.firstIndex { $0.brain.mood == .fall }
-            return all[..<118].allSatisfy({ !$0.brain.inAir }) && fall != nil && all.last!.brain.ledge != nil ? all : nil
+            let falling = all.filter { $0.brain.mood == .fall }.count
+            return all[..<118].allSatisfy({ !$0.brain.inAir }) && falling > 20 && [0, 2].contains(all.last!.brain.ledge?.id) ? all : nil
         }))
 
         clips.append(Clip(caption: "Stalks a visiting bird. Never catches it.", moments: retry("hunt") {
             var m = onLeftWindow()
             m.brain.chases = false
-            m.mouse = [700, 470]
+            m.mouse = [layout.main.minX + 330, layout.main.minY + 90]
             m.bird.call()
             let all = act(from: m, seconds: 13)
             guard all.first?.bird.mood == .fly, let land = all.firstIndex(where: { $0.bird.mood == .perch }), all[land].bird.ledge?.id == 1,
@@ -120,12 +144,12 @@ enum Demo {
                                           ("Sweats when the CPU is busy.", Senses(hot: true), 2.0),
                                           ("Droops when the battery is low.", Senses(tired: true), 2.2)] {
             var m = onLeftWindow()
-            m.mouse = [430, 250]
+            m.mouse = [layout.main.minX + 360, layout.main.minY + 130]
             clips.append(Clip(caption: caption, moments: act(from: m, seconds: length) { _, m in m.bird.shoo(); m.brain.senses = senses }))
         }
 
         clips.append(Clip(caption: "And has its own bed.", moments: retry("sleep") {
-            var m = fresh(at: [430, 0], mouse: [330, 300])
+            var m = fresh(at: [max(60, layout.bed - 254 * layout.cat), layout.ground], mouse: [size.width * 0.37, size.height * 0.54])
             (m.brain.chases, m.brain.climbs) = (false, false)
             let all = act(from: m, seconds: 22) { _, m in m.bird.shoo() }
             guard let i = all.firstIndex(where: { $0.brain.mood == .jump && $0.brain.isInsideBed }) else { return nil }
@@ -140,6 +164,7 @@ enum Demo {
         let rig: CatRig, birdRig: BirdRig
         private let cat, bird, bed: SCNRenderer
         private var bedImage: NSImage?
+        private var still: [String: NSImage] = [:]
 
         init() throws {
             rig = try CatRig()
@@ -155,6 +180,15 @@ enum Demo {
             cat = renderer(rig.scene, rig.camera)
             bird = renderer(birdRig.scene, birdRig.camera)
             bed = renderer(bedScene.scene, bedScene.camera)
+        }
+
+        /// Things that never change are drawn once.
+        func cached(_ key: String, _ size: NSSize, _ body: () -> Void) -> NSImage {
+            if let i = still[key] { return i }
+            let image = NSImage(size: size)
+            image.addRepresentation(Demo.canvas(size, body))
+            still[key] = image
+            return image
         }
 
         private func shot(_ r: SCNRenderer, _ side: Double) -> NSImage {
@@ -242,15 +276,22 @@ enum Demo {
     }
 
     private static func draw(_ m: Moment, _ caption: String, bed: Double, _ studio: Studio) {
-        wallpaper(size)
+        studio.cached("wallpaper", size) { wallpaper(size) }.draw(in: NSRect(origin: .zero, size: size))
+        if layout.ground > 0 { drawDock() }
         NSColor(white: 1, alpha: 0.28).setFill()
         NSRect(x: 0, y: size.height - 25, width: size.width, height: 25).fill()
         text("Desk Cat", 12.5, .bold, .black).draw(at: NSPoint(x: 18, y: size.height - 21))
         if let icon = NSImage(systemSymbolName: "cat.fill", accessibilityDescription: nil) {
             icon.draw(in: NSRect(x: size.width - 42, y: size.height - 21, width: 20, height: 16))
         }
-        m.windows.reversed().forEach(drawWindow)
-        if bed > 0 { studio.drawBed(at: bedAt, size: catSize, alpha: bed) }
+        for w in m.windows.reversed() {
+            let pad = 60.0, box = NSSize(width: w.maxX - w.minX + 2 * pad, height: w.maxY - w.minY + 2 * pad)
+            studio.cached("window \(w.id)", box) {
+                drawWindow(WindowFrame(id: w.id, minX: pad, minY: pad, maxX: box.width - pad, maxY: box.height - pad))
+            }.draw(in: NSRect(origin: NSPoint(x: w.minX - pad, y: w.minY - pad), size: box))
+        }
+        drawCaption(caption)          // behind the cat, so it never hides a pounce
+        if bed > 0 { studio.drawBed(at: bedAt, size: layout.cat, alpha: bed) }
         studio.drawCat(m.brain)
         if m.bird.mood != .away { studio.drawBird(m.bird) }
 
@@ -275,13 +316,46 @@ enum Demo {
         NSColor.black.setFill()
         arrow.fill()
 
-        let label = text(caption, 19, .semibold, .white), w = label.size()
-        let pill = NSRect(x: 32, y: 34, width: w.width + 36, height: 38)
-        round(pill, 19, NSColor(srgbRed: 0.12, green: 0.10, blue: 0.2, alpha: 0.72))
-        label.draw(at: NSPoint(x: pill.minX + 18, y: pill.minY + (38 - w.height) / 2))
     }
 
-    private static func canvas(_ size: NSSize, _ body: () -> Void) -> NSBitmapImageRep {
+    private static func drawCaption(_ caption: String) {
+        // Tall videos get big text up top, clear of the buttons that apps draw over the bottom.
+        let lines = layout.isTall ? caption.replacingOccurrences(of: ". ", with: ".\n").components(separatedBy: "\n") : [caption]
+        for (i, line) in lines.enumerated() {
+            let label = text(line, layout.isTall ? 27 : layout.isVideo ? 23 : 19, .semibold, .white), w = label.size()
+            let high = w.height + 15
+            let pill = NSRect(x: layout.isTall ? (size.width - w.width) / 2 - 19 : 32,
+                              y: layout.isTall ? size.height - 108 - Double(i) * (high + 6) : 34, width: w.width + 38, height: high)
+            round(pill, high / 2, NSColor(srgbRed: 0.12, green: 0.10, blue: 0.2, alpha: 0.78))
+            label.draw(at: NSPoint(x: pill.minX + 19, y: pill.minY + 7.5))
+        }
+    }
+
+    private static func drawDock() {
+        let r = NSRect(x: 12, y: layout.ground - 78, width: size.width - 24, height: 78)
+        round(r, 22, NSColor(white: 1, alpha: 0.35))
+        let hues = [0x62B1EA, 0xF2994A, 0xA9C77F, 0xF58F98, 0x5E9FA3, 0xFBE6CF, 0x4F7DF0]
+        let step = (r.width - 20) / Double(hues.count)
+        for (i, hex) in hues.enumerated() {
+            round(NSRect(x: r.minX + 10 + (Double(i) + 0.5) * step - 26, y: r.minY + 13, width: 52, height: 52), 13, color(hex))
+        }
+    }
+
+    /// The last few seconds: a dance through every coat, and where to get it.
+    private static func drawEnding(_ b: Brain, _ studio: Studio) {
+        studio.cached("wallpaper", size) { wallpaper(size) }.draw(in: NSRect(origin: .zero, size: size))
+        func put(_ s: String, _ points: Double, _ weight: NSFont.Weight, _ y: Double) {
+            let t = text(s, points, weight, .white)
+            t.draw(at: NSPoint(x: layout.isTall ? (size.width - t.size().width) / 2 : 56, y: y))
+        }
+        let top = layout.isTall ? 740.0 : 290
+        put("Desk Cat", layout.isTall ? 96 : 84, .heavy, top)
+        put("Free and open source, for Mac", layout.isTall ? 28 : 26, .semibold, top - 42)
+        put("github.com/zekmaro/cat-cursor", layout.isTall ? 28 : 26, .bold, top - 84)
+        studio.drawCat(b)
+    }
+
+    fileprivate static func canvas(_ size: NSSize, _ body: () -> Void) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * pixels, pixelsHigh: Int(size.height) * pixels, bitsPerSample: 8,
                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                    bytesPerRow: Int(size.width) * pixels * 4, bitsPerPixel: 32)!
@@ -298,25 +372,50 @@ enum Demo {
 
     static func film() throws {
         let studio = try Studio()
-        var at = 0.0
+        var step = 0
+        func log(_ what: String) { fputs(String(format: "%.2f %@\n", Double(step) / 60, what), stderr) }
+        func shoot(_ body: () -> Void) {
+            defer { step += 1 }
+            guard step % (60 / layout.fps) == 0 else { return }
+            autoreleasepool {
+                let rep = canvas(size, body)
+                FileHandle.standardOutput.write(Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh))
+            }
+        }
         for clip in script() {
-            fputs(String(format: "%5.1f s  %@\n", at, clip.caption), stderr)
-            var bed = 0.0
+            log("caption \(clip.caption)")
+            var bed = 0.0, before = clip.moments[0]
             // Let the pose settle into the first moment before the camera rolls.
             for _ in 0..<60 { studio.rig.update(clip.moments[0].brain, dt: 1 / 60) }
             for (i, m) in clip.moments.enumerated() {
+                let was = before.brain.mood, now = m.brain.mood
+                if m.sinceClick < before.sinceClick { log("click") }
+                if now == .jump && was != .jump { log("jump") }
+                if now == .fall && was != .fall { log("fall") }
+                if before.brain.inAir && !m.brain.inAir { log("land") }
+                if m.bird.mood != before.bird.mood && m.bird.mood != .away { log("chirp") }
+                if now == .nap && was != .nap { log("snore") }
+                before = m
                 studio.rig.update(m.brain, dt: 1 / 60)
                 if m.bird.mood != .away { studio.birdRig.update(m.bird, dt: 1 / 60) }
                 bed = max(0, min(1, bed + (m.brain.bedtime || m.brain.ledge?.id == Ledge.bed ? 4 : -2) / 60))
-                guard i % (60 / fps) == 0 else { continue }
-                autoreleasepool {
-                    let rep = canvas(size) { draw(m, clip.caption, bed: bed, studio) }
-                    FileHandle.standardOutput.write(Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh))
-                }
-                at += 1 / Double(fps)
+                shoot { draw(m, i < 130 ? clip.opening ?? clip.caption : clip.caption, bed: bed, studio) }
             }
         }
-        fputs(String(format: "%5.1f s  end\n", at), stderr)
+        if layout.isVideo {
+            log("ending")
+            let at: SIMD2<Double> = layout.isTall ? [270, 250] : [745, 95]
+            var b = Brain(position: at)
+            (b.size, b.chases, b.climbs, b.senses) = (layout.isTall ? 3.3 : 2.7, false, false, Senses(music: true))
+            for i in -60..<270 {
+                b.update(dt: 1 / 60, .init(mouse: at + [-60, 260], min: [-5000, -5000], max: [5000, 5000], ground: ground))
+                studio.rig.update(b, dt: 1 / 60)
+                guard i >= 0 else { continue }
+                if i % 30 == 0 { studio.rig.wear(Coat.all[(i / 30) % Coat.all.count]) }
+                shoot { drawEnding(b, studio) }
+            }
+        }
+        log("end")
     }
 
     static func art(to folder: String) throws {

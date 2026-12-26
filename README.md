@@ -81,6 +81,7 @@ Tests/check.sh                                     # behaviour tests on a preten
 .build/release/DeskCat --filmstrip poses.png       # every pose in one picture
 .build/release/DeskCat --stats -chase NO           # live mood, frame rate and CPU use
 docs/make.sh                                       # remake the banner, coats and demo (needs ffmpeg)
+docs/video.sh                                      # make shareable videos with sound (needs ffmpeg and Blender)
 ```
 
 ## Credits

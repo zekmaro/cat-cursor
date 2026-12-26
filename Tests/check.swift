@@ -43,7 +43,9 @@ expect(b.ledge?.id == 5 && b.position.y == w.maxY && b.position.x > x0 + 40, "ri
 b = perched(); w = win
 var fell = false
 for _ in 0..<60 { w.minX += 30; w.maxX += 30; b.update(dt: dt, world([440, 340], [w], on: b)); fell = fell || b.mood == .fall }
+for _ in 0..<60 { b.update(dt: dt, world([440, 340], [w], on: b)) }
 expect(fell, "is thrown off by a fast drag")
+expect(b.ledge?.id != 5, "and does not land straight back on it")
 
 // Window closes
 b = perched(chases: false)

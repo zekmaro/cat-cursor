@@ -81,6 +81,7 @@ struct Brain {
     /// The front rim of the bed is between the viewer and the cat.
     var isInsideBed: Bool { ledge?.id == Ledge.bed || (leap?.onto?.id == Ledge.bed && velocity.y < 0) }
     private var perchFrame: WindowFrame?
+    private var lostGrip: Int?            // the window it is falling off, which cannot catch it again
     private var shake = 0.0               // how hard the window under the cat is being moved
     private var side = 1.0                // which side of the pointer to sit on
     private var idle = 0.0                // time since anything interesting happened
@@ -371,6 +372,7 @@ struct Brain {
     }
 
     private mutating func slip() {
+        lostGrip = ledge?.id
         ledge = nil
         perchFrame = nil
         shake = 0
@@ -410,7 +412,7 @@ struct Brain {
         position += velocity * dt
         position.x = max(w.ground.minX + 20, min(w.ground.maxX - 20, position.x))
         guard velocity.y < 0 else { return }
-        let catches = w.ledges.filter { $0.y <= was + 1 && $0.y >= position.y && $0.holds(position.x) }
+        let catches = w.ledges.filter { $0.id != lostGrip && $0.y <= was + 1 && $0.y >= position.y && $0.holds(position.x) }
         if let l = catches.max(by: { $0.y < $1.y }) { land(l) }
         else if position.y <= w.ground.y { land(w.ground) }
     }
